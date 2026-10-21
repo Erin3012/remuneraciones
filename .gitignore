@@ -8,5 +8,6 @@ composer.phar
 /.idea/
 /.vscode/
 /.codex/
+/var/medical-leaves/
 Thumbs.db
 desktop.ini

@@ -1,0 +1,31 @@
+.attendance-heading-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.page-attendance-qr-pilot .period-picker{display:none}
+.qr-pilot-warning{border-left:4px solid #a05d00;background:#fff6dc;padding:16px 20px;color:#483600}
+.qr-pilot-warning strong,.qr-pilot-warning p,.qr-pilot-warning span{display:block}
+.qr-pilot-warning p{margin:6px 0 0}
+.qr-pilot-panel{max-width:900px}
+.qr-pilot-state{display:grid;gap:5px;margin:14px 0;padding:16px;border:1px solid #b7d9c0;background:#edf8ef}
+.qr-pilot-state strong{color:#215d37}
+.qr-pilot-state span,.qr-pilot-state small{color:#4b554d}
+.qr-pilot-state.is-inactive{border-color:#deded8;background:#f7f7f4}
+.qr-pilot-state.is-inactive strong{color:#333}
+.qr-pilot-actions{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+.qr-pilot-actions form{margin:0}
+.qr-pilot-code{margin-top:20px;padding:20px;border:1px solid #deded8;background:#fafaf7;text-align:center}
+.qr-pilot-code h2{margin-top:0}
+.qr-pilot-code #attendance-pilot-qr{display:grid;place-items:center;width:min(300px,100%);min-height:280px;margin:16px auto;padding:10px;background:#fff;border:1px solid #ddd}
+.qr-pilot-code img,.qr-pilot-code canvas,.qr-pilot-code svg{max-width:100%;height:auto}
+.qr-public-wrap{min-height:calc(100vh - 68px);display:grid;place-items:center;padding:20px;background:#f2f2ee}
+.qr-public-card{width:min(520px,100%);box-sizing:border-box;padding:26px}
+.qr-public-card h1{margin:.15em 0 .4em}
+.qr-public-form{display:grid;gap:10px;margin-top:20px}
+.qr-public-form label{font-weight:800}
+.qr-public-form input{box-sizing:border-box;width:100%;padding:14px;border:1px solid #aaa;background:#fff;font:inherit;font-size:1.15rem;letter-spacing:.04em}
+.qr-public-form small{color:#555}
+.qr-public-form fieldset{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 0;padding:14px;border:1px solid #d2d2ca}
+.qr-public-form legend{padding:0 5px;font-weight:800}
+.qr-public-form button{min-height:48px}
+.qr-public-form .muted{grid-column:1/-1;font-size:.9rem}
+.page-attendance-qr-public .sheet-nav{display:none}
+@media(max-width:600px){.attendance-heading-actions{justify-content:flex-start}.qr-public-card{padding:20px}.qr-public-form fieldset{grid-template-columns:1fr}.qr-pilot-actions{align-items:stretch;flex-direction:column}.qr-pilot-actions button{width:100%}}
+@media print{.page-attendance-qr-pilot .app-header,.page-attendance-qr-pilot .sheet-nav,.page-attendance-qr-pilot .attendance-heading,.page-attendance-qr-pilot .qr-pilot-warning,.page-attendance-qr-pilot .qr-pilot-state,.page-attendance-qr-pilot .qr-pilot-actions,.page-attendance-qr-pilot .qr-pilot-code h2,.page-attendance-qr-pilot .qr-pilot-code p,.page-attendance-qr-pilot #attendance-pilot-print{display:none!important}.page-attendance-qr-pilot main,.page-attendance-qr-pilot .qr-pilot-panel,.page-attendance-qr-pilot .qr-pilot-code{margin:0;padding:0;border:0;box-shadow:none}}

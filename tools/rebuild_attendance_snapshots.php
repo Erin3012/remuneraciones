@@ -1,0 +1,37 @@
+<?php
+declare(strict_types=1);
+if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
+require_once __DIR__.'/../app/Database.php';
+require_once __DIR__.'/../app/PayrollCalculator.php';
+require_once __DIR__.'/../app/AttendanceSchedule.php';
+
+$apply=in_array('--apply',$argv,true);$pdo=Database::connection();
+$required=['attendance_records'=>['recognized_hours','overtime_50_hours','overtime_100_hours'],'employees'=>['shift_type']];$columnCheck=$pdo->prepare('SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?');foreach($required as $table=>$columns)foreach($columns as $column){$columnCheck->execute([$table,$column]);if(!$columnCheck->fetchColumn())throw new RuntimeException('Falta aplicar la migración de asistencia diaria antes de recalcular fotografías: '.$table.'.'.$column);}
+$q=$pdo->query("SELECT pp.id AS period_id,pp.company_id,pp.period,s.snapshot_json FROM payroll_periods pp JOIN global_period_closures g ON g.period=pp.period JOIN payroll_period_snapshots s ON s.period_id=pp.id WHERE g.closed_at IS NOT NULL ORDER BY pp.period,pp.company_id");
+$snapshots=$q->fetchAll();$calculator=new PayrollCalculator();$updates=[];$report=[];
+foreach($snapshots as $row){$data=json_decode((string)$row['snapshot_json'],true,512,JSON_THROW_ON_ERROR);$period=(string)$row['period'];$start=$period.'-01';$end=date('Y-m-t',strtotime($start));$days=[];foreach($data['attendance_days']??[] as $d)$days[(string)$d['work_date']]=$d;$assignments=$data['employee_shift_assignments']??[];$records=[];foreach($data['attendance_records']??[] as $r)$records[(string)$r['work_date'].'-'.(int)$r['employee_id']]=$r;
+    $oldWorkers=$data['workers']??[];$companyDiff=[];
+    foreach($data['workers'] as &$worker){$employee=$worker['employee'];$id=(int)$employee['id'];$v=$worker['variables'];$unpaid=0;$ot50Daily=$ot100=0;$lunch=$snack=0;$employeeAssignments=$assignments;
+        for($date=$start;$date<=$end;$date=date('Y-m-d',strtotime($date.' +1 day'))){if(($days[$date]['day_type']??'')==='non_working')continue;$entry=AttendanceSchedule::roster([$employee],$employeeAssignments,$date,true)[$id]??null;if(!$entry||($entry['status']??'')==='compensatory_rest')continue;$record=$records[$date.'-'.$id]??null;$status=(string)($record['status']??'present');if($status==='absent')$unpaid++;if($record&&$status==='present'){$ot50Daily+=(float)($record['overtime_50_hours']??0);$ot100+=(float)($record['overtime_100_hours']??0);$lunch+=(int)($record['lunch_amount']??0);$snack+=(int)($record['snack_amount']??0);}}
+        $saturday=0;for($date=$start;$date<=$end;$date=date('Y-m-d',strtotime($date.' +1 day'))){if((int)date('N',strtotime($date))!==6||($days[$date]['day_type']??'')==='non_working')continue;$entry=AttendanceSchedule::roster([$employee],$employeeAssignments,$date,true)[$id]??null;if(!$entry||empty($entry['assignment']))continue;$record=$records[$date.'-'.$id]??null;if(($record['status']??'present')!=='present')continue;$saturday+=($record['recognized_hours']??null)!==null?(float)$record['recognized_hours']:(float)($entry['scheduled_hours']??0);}
+        $v['stored_manual_unpaid_leave_days']=(int)($v['stored_manual_unpaid_leave_days']??$v['unpaid_leave_days']??0);$v['unpaid_leave_days']=$unpaid;$v['attendance_overtime_50']=$ot50Daily;$v['attendance_overtime_saturday']=$saturday;$v['attendance_overtime_100']=$ot100;$v['attendance_lunch']=$lunch;$v['attendance_snack']=$snack;
+        $before=$worker['calculation'];$after=$calculator->calculate($employee,$v,$data['parameters']);$worker['variables']=$v;$worker['calculation']=$after;
+        $companyDiff[]=['employee_id'=>$id,'name'=>$employee['full_name'],'old_days'=>(int)($before['days']??0),'new_days'=>(int)$after['days'],'old_unpaid'=>(int)($before['unpaidLeaveDays']??0),'new_unpaid'=>$unpaid,'old_overtime_50'=>(int)($before['ot50']??0),'new_overtime_50'=>(int)$after['ot50'],'old_overtime_100'=>(int)($before['ot100']??0),'new_overtime_100'=>(int)$after['ot100'],'old_taxable'=>(int)($before['taxable']??0),'new_taxable'=>(int)$after['taxable'],'old_net'=>(int)($before['net']??0),'new_net'=>(int)$after['net']];
+    }unset($worker);
+    $data['attendance_snapshot_rebuilt_at']=date(DATE_ATOM);$data['attendance_snapshot_rebuild_version']=1;
+    $updates[]=['period_id'=>(int)$row['period_id'],'company_id'=>(int)$row['company_id'],'period'=>$period,'data'=>$data,'rows'=>$companyDiff];$report[]=['period'=>$period,'company_id'=>(int)$row['company_id'],'workers'=>$companyDiff];
+}
+$summary=['mode'=>$apply?'apply':'dry-run','closed_snapshots'=>count($updates),'changes'=>array_sum(array_map(fn($r)=>count($r['workers']),$report)),'periods'=>$report];
+if(!$apply){echo json_encode($summary,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR).PHP_EOL;exit;}
+if(!$updates){echo "No hay fotografías cerradas para recalcular.\n";exit;}
+$backupDir=dirname(__DIR__).'/var/backups';if(!is_dir($backupDir)&&!mkdir($backupDir,0700,true))throw new RuntimeException('No se pudo crear var/backups.');@chmod($backupDir,0700);
+$backup=['created_at'=>date(DATE_ATOM),'reason'=>'attendance daily novelties recalculation','snapshots'=>[],'payslips'=>[]];
+foreach($updates as $update){$q=$pdo->prepare('SELECT snapshot_json,captured_at FROM payroll_period_snapshots WHERE period_id=?');$q->execute([$update['period_id']]);$backup['snapshots'][$update['period_id']]=$q->fetch();$q=$pdo->prepare('SELECT employee_id,calculation_json FROM payslips WHERE period_id=?');$q->execute([$update['period_id']]);$backup['payslips'][$update['period_id']]=$q->fetchAll();}
+$stamp=date('Ymd_His');$backupPath=$backupDir.'/attendance_snapshots_before_'.$stamp.'.json';$reportPath=$backupDir.'/attendance_snapshots_report_'.$stamp.'.json';
+if(file_put_contents($backupPath,json_encode($backup,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),LOCK_EX)===false)throw new RuntimeException('No se pudo crear el respaldo; no se modificó ningún período.');@chmod($backupPath,0600);
+if(file_put_contents($reportPath,json_encode($summary,JSON_PRETTY_PRINT|JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),LOCK_EX)===false)throw new RuntimeException('No se pudo crear el informe; se conservó el respaldo y no se modificó ningún período.');@chmod($reportPath,0600);
+try{$pdo->beginTransaction();$snapshotSave=$pdo->prepare('UPDATE payroll_period_snapshots SET snapshot_json=?,captured_at=CURRENT_TIMESTAMP WHERE period_id=?');$slipSave=$pdo->prepare('UPDATE payslips SET calculation_json=? WHERE period_id=? AND employee_id=?');$audit=$pdo->prepare('INSERT INTO audit_logs(company_id,action,entity_type,entity_id,payload_json) VALUES(?,?,?,?,?)');
+    foreach($updates as $update){$snapshotSave->execute([json_encode($update['data'],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$update['period_id']]);foreach($update['data']['workers'] as $w)$slipSave->execute([json_encode($w['calculation'],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$update['period_id'],(int)$w['employee']['id']]);$audit->execute([$update['company_id'],'attendance-snapshot-rebuild','payroll_period',$update['period_id'],json_encode(['period'=>$update['period'],'backup'=>basename($backupPath),'report'=>basename($reportPath),'worker_count'=>count($update['rows'])],JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)]);}
+    $pdo->commit();
+}catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
+echo "Fotografías recalculadas. Respaldo: {$backupPath}\nInforme: {$reportPath}\n";

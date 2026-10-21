@@ -8,7 +8,8 @@ final class PayrollCalculator {
 
     public function calculate(array $e, array $v, array $p): array {
         $calendarDays = max(0, min(30, (int)($v['calendar_days'] ?? 30)));
-        $days = max(0, $calendarDays-(int)($v['medical_leave_days'] ?? 0)-(int)($v['unpaid_leave_days'] ?? 0));
+        $unpaidLeaveDays=(int)($v['unpaid_leave_days'] ?? 0);
+        $days = max(0, $calendarDays-(int)($v['medical_leave_days'] ?? 0)-$unpaidLeaveDays);
         $base = self::n($e['base_salary']); $sb = self::r($base/30*$days);
         // Garantiza el ingreso mínimo mensual proporcional a los días remunerados.
         $minimumWage = self::n($p['minimum_wage'] ?? 0);
@@ -26,8 +27,26 @@ final class PayrollCalculator {
         $absentHoursDiscount = self::r($overtimeBase/$overtimeHoursDivisor*$absentHours);
         $salaryAfterAbsences = $sb+$minimumWageAdjustment-$absentHoursDiscount;
         if ($salaryAfterAbsences<0) throw new RuntimeException('El descuento por horas faltadas supera el sueldo remunerado del mes. Revisa las horas y los días de licencia o sin goce.');
-        $ot50 = self::r($overtimeBase/$overtimeHoursDivisor*1.5*self::n($v['overtime_50'] ?? 0));
-        $ot100 = self::r($overtimeBase/$overtimeHoursDivisor*2*self::n($v['overtime_100'] ?? 0));
+        $manualOt50Hours = self::n($v['overtime_50'] ?? 0);
+        $attendanceDailyOt50Hours = self::n($v['attendance_overtime_50'] ?? 0);
+        $attendanceSaturdayHours = self::n($v['attendance_overtime_saturday'] ?? 0);
+        $attendanceOt50Hours = $attendanceDailyOt50Hours+$attendanceSaturdayHours;
+        $manualOt100Hours = self::n($v['overtime_100'] ?? 0);
+        $attendanceOt100Hours = self::n($v['attendance_overtime_100'] ?? 0);
+        if (!is_finite($manualOt50Hours) || $manualOt50Hours < 0 || !is_finite($attendanceDailyOt50Hours) || $attendanceDailyOt50Hours < 0 || !is_finite($attendanceSaturdayHours) || $attendanceSaturdayHours < 0 || !is_finite($manualOt100Hours) || $manualOt100Hours < 0 || !is_finite($attendanceOt100Hours) || $attendanceOt100Hours < 0) throw new RuntimeException('Las horas extra deben ser números no negativos.');
+        $overtimeEntry50Hours = self::n($v['overtime_entry_50'] ?? 0);
+        $overtimeEntry100Hours = self::n($v['overtime_entry_100'] ?? 0);
+        if (!is_finite($overtimeEntry50Hours) || $overtimeEntry50Hours < 0 || !is_finite($overtimeEntry100Hours) || $overtimeEntry100Hours < 0) throw new RuntimeException('Las horas extra del registro mensual deben ser números no negativos.');
+        $manualOt50 = self::r($overtimeBase/$overtimeHoursDivisor*1.5*$manualOt50Hours);
+        $attendanceDailyOt50 = self::r($overtimeBase/$overtimeHoursDivisor*1.5*$attendanceDailyOt50Hours);
+        $attendanceSaturdayOt50 = self::r($overtimeBase/$overtimeHoursDivisor*1.5*$attendanceSaturdayHours);
+        $attendanceOt50 = $attendanceDailyOt50+$attendanceSaturdayOt50;
+        $overtimeEntry50 = self::r($overtimeBase/$overtimeHoursDivisor*1.5*$overtimeEntry50Hours);
+        $ot50 = $manualOt50 + $attendanceOt50 + $overtimeEntry50;
+        $manualOt100 = self::r($overtimeBase/$overtimeHoursDivisor*2*$manualOt100Hours);
+        $attendanceOt100 = self::r($overtimeBase/$overtimeHoursDivisor*2*$attendanceOt100Hours);
+        $overtimeEntry100 = self::r($overtimeBase/$overtimeHoursDivisor*2*$overtimeEntry100Hours);
+        $ot100 = $manualOt100 + $attendanceOt100 + $overtimeEntry100;
         $agreedOt = self::r(self::n($v['agreed_overtime_hours'] ?? 0)*self::n($v['agreed_overtime_value'] ?? 0));
         $bonus = self::n($v['taxable_bonus'] ?? 0); $comm = self::n($v['commissions'] ?? 0); $patrioticBonus = self::n($v['patriotic_bonus'] ?? 0);
         $attendanceLunch = (int)round(self::n($v['attendance_lunch'] ?? 0)); $attendanceSnack = (int)round(self::n($v['attendance_snack'] ?? 0));
@@ -53,7 +72,7 @@ final class PayrollCalculator {
         $haberes = $taxable+$meal+$transport+$family+$nonTax; $discounts = $afp+$health+$scWorker+$iusc+self::n($v['advance'])+$companyLoan+self::n($v['ccaf_loan'])+$patrioticBonusDiscount+self::n($v['other_discounts']);
         $sis=self::r($afpBase*self::n($p['sis'])); $mutual=self::r($afpBase*self::n($e['mutual_rate'] ?: $p['mutual'])); $scEmployer=self::r($scBase*(($e['contract_type'] ?? '')==='Indefinido'?$p['sc_employer_indefinite']:$p['sc_employer_fixed'])); $sanna=self::r($afpBase*self::n($p['sanna']));
         $reformAfp=self::r($afpBase*self::n($p['reform_afp'])); $reformSsp=self::r($afpBase*self::n($p['reform_ssp']));
-         return compact('days','sb','minimumWageTarget','minimumWageAdjustment','overtimeBase','overtimeHoursDivisor','absentHours','absentHoursDiscount','salaryAfterAbsences','lic','ot50','ot100','agreedOt','bonus','comm','patrioticBonus','grat','taxable','afpCap','scCap','afpBase','scBase','afp','health','additional','scWorker','iusc','meal','transport','family','familyAssessment','patrioticBonusDiscount','nonTaxableBonus','viatico','attendanceLunch','attendanceSnack','nonTax','haberes','discounts','sis','mutual','scEmployer','sanna','reformAfp','reformSsp','companyLoan','companyLoanManual','companyLoanInstallment') + ['advance'=>self::n($v['advance']??0),'company_loan'=>$companyLoan,'ccaf_loan'=>self::n($v['ccaf_loan']??0),'other_discounts'=>self::n($v['other_discounts']??0),'net'=>max(0,$haberes-$discounts),'employer_total'=>$sis+$mutual+$scEmployer+$sanna+$reformAfp+$reformSsp,'warning'=>trim(($minimumWageAdjustment>0?'Ajuste ingreso mínimo aplicado. ':'').$familyAssessment['warning'])];
+         return compact('days','unpaidLeaveDays','sb','minimumWageTarget','minimumWageAdjustment','overtimeBase','overtimeHoursDivisor','absentHours','absentHoursDiscount','salaryAfterAbsences','lic','ot50','manualOt50','attendanceOt50','attendanceDailyOt50','attendanceSaturdayOt50','manualOt50Hours','attendanceOt50Hours','attendanceDailyOt50Hours','attendanceSaturdayHours','ot100','manualOt100','attendanceOt100','manualOt100Hours','attendanceOt100Hours','overtimeEntry50Hours','overtimeEntry50','overtimeEntry100Hours','overtimeEntry100','agreedOt','bonus','comm','patrioticBonus','grat','taxable','afpCap','scCap','afpBase','scBase','afp','health','additional','scWorker','iusc','meal','transport','family','familyAssessment','patrioticBonusDiscount','nonTaxableBonus','viatico','attendanceLunch','attendanceSnack','nonTax','haberes','discounts','sis','mutual','scEmployer','sanna','reformAfp','reformSsp','companyLoan','companyLoanManual','companyLoanInstallment') + ['advance'=>self::n($v['advance']??0),'company_loan'=>$companyLoan,'ccaf_loan'=>self::n($v['ccaf_loan']??0),'other_discounts'=>self::n($v['other_discounts']??0),'net'=>max(0,$haberes-$discounts),'employer_total'=>$sis+$mutual+$scEmployer+$sanna+$reformAfp+$reformSsp,'warning'=>trim(($minimumWageAdjustment>0?'Ajuste ingreso mínimo aplicado. ':'').$familyAssessment['warning'])];
     }
     private function tax(float $base, array $p): int { foreach (($p['tax_brackets'] ?? []) as $b) if ($base >= $b[0] && $base <= $b[1]) return max(0,self::r($base*$b[2]-$b[3])); return 0; }
 }

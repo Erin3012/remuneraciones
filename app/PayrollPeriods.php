@@ -1,6 +1,9 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/FamilyAllowance.php';
+require_once __DIR__.'/AttendanceSchedule.php';
+require_once __DIR__.'/MedicalLeave.php';
+require_once __DIR__.'/Vacation.php';
 
 /** Global period publication, locking and immutable company payroll snapshots. */
 final class PayrollPeriods {
@@ -86,6 +89,16 @@ final class PayrollPeriods {
         });
     }
 
+    /** Attendance is date-based: allow months not yet opened for payroll, but honor an existing global close. */
+    public function attendanceEditable(string $period, callable $operation): mixed {
+        $this->assertReady();self::validatePeriod($period);
+        return $this->atomic(function() use ($period,$operation) {
+            $q=$this->pdo->prepare('SELECT closed_at FROM global_period_closures WHERE period=? FOR UPDATE');$q->execute([$period]);$row=$q->fetch();
+            if ($row && $row['closed_at']) throw new RuntimeException('El período '.$period.' está cerrado para todas las empresas. Solo el administrador puede reabrirlo desde Parámetros Previred.');
+            return $operation();
+        });
+    }
+
     public function publish(string $period,array $values,int $userId): void {
         $this->assertReady();self::validatePeriod($period);
         if (!$values) throw new RuntimeException('Los parámetros del período están vacíos.');
@@ -127,13 +140,40 @@ final class PayrollPeriods {
         $q=$this->pdo->prepare('SELECT * FROM payroll_variables WHERE period_id=?');$q->execute([$pp['id']]);$variables=[];
         foreach ($q as $v) $variables[(int)$v['employee_id']]=$v;
         $attendance=[];$days=[];
+        $shiftAssignments=[];
+        if ($this->tableExists('employee_shift_assignments')) {
+            $q=$this->pdo->prepare('SELECT * FROM employee_shift_assignments WHERE company_id=? AND ((work_date BETWEEN ? AND LAST_DAY(?)) OR (compensatory_rest_date BETWEEN ? AND LAST_DAY(?)))');
+            $q->execute([$companyId,$period.'-01',$period.'-01',$period.'-01',$period.'-01']);$shiftAssignments=$q->fetchAll();
+        }
         foreach (['attendance_records'=>&$attendance,'attendance_days'=>&$days] as $table=>&$records) {
             if ($this->tableExists($table)) {$q=$this->pdo->prepare("SELECT * FROM $table WHERE company_id=? AND work_date BETWEEN ? AND LAST_DAY(?)");$q->execute([$companyId,$period.'-01',$period.'-01']);$records=$q->fetchAll();}
         }unset($records);
-        $allowances=[];foreach ($attendance as $r) if (($r['status']??'present')==='present') {
+        $medical=['employees'=>[],'dates'=>[],'leaves'=>[]];if($this->tableExists('medical_leaves'))$medical=MedicalLeave::activeDays($this->pdo,$companyId,$period);
+        $vacations=['employees'=>[],'dates'=>[],'periods'=>[]];if($this->tableExists('vacation_periods'))$vacations=Vacation::activeDates($this->pdo,$companyId,$period);
+        $allowances=[];foreach ($attendance as $r) if (($r['status']??'present')==='present'&&!isset($medical['dates'][(string)$r['work_date']][(int)$r['employee_id']])&&!isset($vacations['dates'][(string)$r['work_date']][(int)$r['employee_id']])) {
             $id=(int)$r['employee_id'];$allowances[$id]['attendance_lunch']=($allowances[$id]['attendance_lunch']??0)+(int)($r['lunch_amount']??0);
             $allowances[$id]['attendance_snack']=($allowances[$id]['attendance_snack']??0)+(int)($r['snack_amount']??0);
         }
+        $shiftByDate=[];foreach($shiftAssignments as $shift)$shiftByDate[(int)$shift['employee_id'].'-'.$shift['work_date']]=$shift;
+        $attendanceOvertime=[];$attendanceOt50Daily=[];$attendanceOt100Daily=[];$unpaidAttendance=[];$recordByDate=[];$dayByDate=[];$scheduledAttendance=[];
+        foreach($attendance as $record)$recordByDate[(string)$record['work_date'].'-'.(int)$record['employee_id']]=$record;
+        foreach($days as $day)$dayByDate[(string)$day['work_date']]=$day;
+        $employeeById=[];foreach($employees as $employee)$employeeById[(int)$employee['id']]=$employee;
+        $monthStart=$period.'-01';$monthEnd=date('Y-m-t',strtotime($monthStart));
+        for($date=$monthStart;$date<=$monthEnd;$date=date('Y-m-d',strtotime($date.' +1 day'))){
+            if(($dayByDate[$date]['day_type']??'')==='non_working')continue;
+            $roster=AttendanceSchedule::roster($employees,$shiftAssignments,$date,true);
+            foreach($roster as $employeeId=>$entry){if(($entry['status']??'')==='compensatory_rest')continue;$scheduledAttendance[$date.'-'.$employeeId]=true;if(isset($medical['dates'][$date][$employeeId])||isset($vacations['dates'][$date][$employeeId]))continue;$record=$recordByDate[$date.'-'.$employeeId]??null;$status=(string)($record['status']??'present');
+                if($status==='absent')$unpaidAttendance[$employeeId]=($unpaidAttendance[$employeeId]??0)+1;
+                if($status!=='present')continue;
+                if((int)date('N',strtotime($date))===6&&isset($entry['assignment'])){$hours=($record['recognized_hours']??null)!==null?(float)$record['recognized_hours']:(float)($entry['scheduled_hours']??0);$attendanceOvertime[$employeeId]=($attendanceOvertime[$employeeId]??0)+$hours;}
+            }
+        }
+        foreach($attendance as $record){$id=(int)$record['employee_id'];if(($record['status']??'present')!=='present'||isset($medical['dates'][(string)$record['work_date']][$id])||isset($vacations['dates'][(string)$record['work_date']][$id]))continue;$key=$id.'-'.$record['work_date'];
+            if((float)($record['overtime_50_hours']??0)>0)$attendanceOt50Daily[$id]=($attendanceOt50Daily[$id]??0)+(float)$record['overtime_50_hours'];
+            if((float)($record['overtime_100_hours']??0)>0)$attendanceOt100Daily[$id]=($attendanceOt100Daily[$id]??0)+(float)$record['overtime_100_hours'];
+        }
+        $overtimeEntries=[];if($this->tableExists('overtime_entries')){$q=$this->pdo->prepare('SELECT employee_id,SUM(overtime_50_hours) h50,SUM(overtime_100_hours) h100 FROM overtime_entries WHERE company_id=? AND work_date BETWEEN ? AND ? GROUP BY employee_id');$q->execute([$companyId,$monthStart,$monthEnd]);foreach($q as $x)$overtimeEntries[(int)$x['employee_id']]=$x;}
         $familyContext=FamilyAllowance::context($this->pdo,$companyId,$period);
         $scheduledLoanQuery=null;
         if ($this->tableExists('company_loan_installments') && $this->tableExists('company_loans')) $scheduledLoanQuery=$this->pdo->prepare("SELECT COALESCE(SUM(i.amount),0) FROM company_loan_installments i JOIN company_loans l ON l.id=i.loan_id WHERE i.employee_id=? AND i.due_period=? AND l.company_id=? AND (i.status='paid' OR (i.status='pending' AND l.status='active'))");
@@ -141,6 +181,18 @@ final class PayrollPeriods {
         foreach ($employees as $e) {
             if (($e['status']!=='Activo' && !$e['termination_date']) || ($e['hire_date'] && $e['hire_date']>$last) || ($e['termination_date'] && $e['termination_date']<$first)) continue;
             $v=array_replace(array_fill_keys(self::VARIABLE_FIELDS,0),array_fill_keys(self::ALLOWANCE_OVERRIDE_FIELDS,null),$variables[(int)$e['id']]??[],$allowances[(int)$e['id']]??[]);
+            $employeeId=(int)$e['id'];$v['stored_manual_unpaid_leave_days']=(int)($variables[$employeeId]['unpaid_leave_days']??0);$v['unpaid_leave_days']=$unpaidAttendance[$employeeId]??0;
+            $manualMedical=(int)($variables[$employeeId]['medical_leave_days']??0);$licenseInfo=$medical['employees'][$employeeId]??null;
+            $v['manual_medical_leave_days']=$manualMedical;$v['medical_leave_source']=false;$v['medical_leave_dates']=$licenseInfo['dates']??[];
+            if($licenseInfo){
+                $reconciliation=null;if($this->tableExists('medical_leave_reconciliations'))$reconciliation=MedicalLeave::reconciliation($this->pdo,$companyId,$employeeId,$period);
+                $v['medical_leave_days']=MedicalLeave::payrollDays((int)$licenseInfo['days'],$reconciliation);$v['medical_leave_source']=true;
+            }
+            $v['attendance_overtime_50']=$attendanceOt50Daily[$employeeId]??0;
+            $v['attendance_overtime_saturday']=$attendanceOvertime[$employeeId]??0;
+            $v['attendance_overtime_100']=$attendanceOt100Daily[$employeeId]??0;
+            $v['overtime_entry_50']=(float)($overtimeEntries[$employeeId]['h50']??0);
+            $v['overtime_entry_100']=(float)($overtimeEntries[$employeeId]['h100']??0);
             $v['loan_period']=$period;
             $v['company_loan_installment']=0;
             if ($scheduledLoanQuery) {$scheduledLoanQuery->execute([(int)$e['id'],$period,$companyId]);$v['company_loan_installment']=(int)$scheduledLoanQuery->fetchColumn();}
@@ -149,7 +201,7 @@ final class PayrollPeriods {
             $workers[]=['employee'=>$e,'variables'=>$v,'calculation'=>$calculator->calculate($e,$v,$params)];
         }
         $q=$this->pdo->prepare('SELECT * FROM companies WHERE id=?');$q->execute([$companyId]);
-        return ['company'=>$q->fetch(),'parameters'=>$params,'all_employees'=>$employees,'workers'=>$workers,'attendance_records'=>$attendance,'attendance_days'=>$days];
+        return ['company'=>$q->fetch(),'parameters'=>$params,'all_employees'=>$employees,'workers'=>$workers,'attendance_records'=>$attendance,'attendance_days'=>$days,'employee_shift_assignments'=>$shiftAssignments,'medical_leaves'=>$medical['leaves'],'medical_leave_dates'=>$medical['dates'],'vacation_periods'=>$vacations['periods'],'vacation_dates'=>$vacations['dates']];
     }
 
     public function data(int $companyId,string $period): array {
