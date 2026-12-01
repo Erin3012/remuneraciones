@@ -24,6 +24,11 @@ final class PayrollPeriods {
         return round($hours,2);
     }
 
+    public static function effectiveAbsentHours(mixed $legacyHours,mixed $registeredHours,int $registeredCount): float {
+        $legacy=self::absentHours($legacyHours);$registered=self::absentHours($registeredHours);
+        return self::absentHours($registeredCount>0?$registered:$legacy);
+    }
+
     public function __construct(private PDO $pdo) {
         $this->mutex = 'payroll-periods-'.substr(hash('sha256', (string)$pdo->query('SELECT DATABASE()')->fetchColumn()),0,32);
     }
@@ -35,6 +40,11 @@ final class PayrollPeriods {
     public function tableExists(string $table): bool {
         $q=$this->pdo->prepare('SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?');
         $q->execute([$table]); return (bool)$q->fetchColumn();
+    }
+
+    public function columnExists(string $table,string $column): bool {
+        $q=$this->pdo->prepare('SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?');
+        $q->execute([$table,$column]);return (bool)$q->fetchColumn();
     }
 
     public function ready(): bool {
@@ -173,7 +183,9 @@ final class PayrollPeriods {
             if((float)($record['overtime_50_hours']??0)>0)$attendanceOt50Daily[$id]=($attendanceOt50Daily[$id]??0)+(float)$record['overtime_50_hours'];
             if((float)($record['overtime_100_hours']??0)>0)$attendanceOt100Daily[$id]=($attendanceOt100Daily[$id]??0)+(float)$record['overtime_100_hours'];
         }
-        $overtimeEntries=[];if($this->tableExists('overtime_entries')){$q=$this->pdo->prepare('SELECT employee_id,SUM(overtime_50_hours) h50,SUM(overtime_100_hours) h100 FROM overtime_entries WHERE company_id=? AND work_date BETWEEN ? AND ? GROUP BY employee_id');$q->execute([$companyId,$monthStart,$monthEnd]);foreach($q as $x)$overtimeEntries[(int)$x['employee_id']]=$x;}
+        $overtimeEntries=[];if($this->tableExists('overtime_entries')){$hasAgreed=$this->columnExists('overtime_entries','agreed_overtime_hours')&&$this->columnExists('overtime_entries','agreed_overtime_hour_value');$q=$this->pdo->prepare('SELECT employee_id,SUM(overtime_50_hours) h50,SUM(overtime_100_hours) h100'.($hasAgreed?',SUM(agreed_overtime_hours) agreed_hours,SUM(agreed_overtime_hours*agreed_overtime_hour_value) agreed_amount':'').' FROM overtime_entries WHERE company_id=? AND work_date BETWEEN ? AND ? GROUP BY employee_id');$q->execute([$companyId,$monthStart,$monthEnd]);foreach($q as $x){if(!$hasAgreed){$x['agreed_hours']=0;$x['agreed_amount']=0;}$overtimeEntries[(int)$x['employee_id']]=$x;}}
+        $advanceEntries=[];if($this->tableExists('advance_entries')){$q=$this->pdo->prepare('SELECT employee_id,SUM(amount) total FROM advance_entries WHERE company_id=? AND advance_date BETWEEN ? AND ? GROUP BY employee_id');$q->execute([$companyId,$monthStart,$monthEnd]);foreach($q as $x)$advanceEntries[(int)$x['employee_id']]=(int)$x['total'];}
+        $unworkedHourEntries=[];if($this->tableExists('unworked_hours_entries')){$q=$this->pdo->prepare('SELECT employee_id,SUM(hours) total,COUNT(*) entries_count FROM unworked_hours_entries WHERE company_id=? AND work_date BETWEEN ? AND ? GROUP BY employee_id');$q->execute([$companyId,$monthStart,$monthEnd]);foreach($q as $x)$unworkedHourEntries[(int)$x['employee_id']]=$x;}
         $familyContext=FamilyAllowance::context($this->pdo,$companyId,$period);
         $scheduledLoanQuery=null;
         if ($this->tableExists('company_loan_installments') && $this->tableExists('company_loans')) $scheduledLoanQuery=$this->pdo->prepare("SELECT COALESCE(SUM(i.amount),0) FROM company_loan_installments i JOIN company_loans l ON l.id=i.loan_id WHERE i.employee_id=? AND i.due_period=? AND l.company_id=? AND (i.status='paid' OR (i.status='pending' AND l.status='active'))");
@@ -182,17 +194,23 @@ final class PayrollPeriods {
             if (($e['status']!=='Activo' && !$e['termination_date']) || ($e['hire_date'] && $e['hire_date']>$last) || ($e['termination_date'] && $e['termination_date']<$first)) continue;
             $v=array_replace(array_fill_keys(self::VARIABLE_FIELDS,0),array_fill_keys(self::ALLOWANCE_OVERRIDE_FIELDS,null),$variables[(int)$e['id']]??[],$allowances[(int)$e['id']]??[]);
             $employeeId=(int)$e['id'];$v['stored_manual_unpaid_leave_days']=(int)($variables[$employeeId]['unpaid_leave_days']??0);$v['unpaid_leave_days']=$unpaidAttendance[$employeeId]??0;
+            $v['advance_legacy']=(int)($variables[$employeeId]['advance']??0);$v['advance_entries_total']=(int)($advanceEntries[$employeeId]??0);$v['advance']=$v['advance_legacy']+$v['advance_entries_total'];
+            $v['absent_hours_legacy']=(float)($variables[$employeeId]['absent_hours']??0);$v['unworked_hours_entries_total']=(float)($unworkedHourEntries[$employeeId]['total']??0);$v['unworked_hours_entries_count']=(int)($unworkedHourEntries[$employeeId]['entries_count']??0);$v['absent_hours']=self::effectiveAbsentHours($v['absent_hours_legacy'],$v['unworked_hours_entries_total'],$v['unworked_hours_entries_count']);
             $manualMedical=(int)($variables[$employeeId]['medical_leave_days']??0);$licenseInfo=$medical['employees'][$employeeId]??null;
-            $v['manual_medical_leave_days']=$manualMedical;$v['medical_leave_source']=false;$v['medical_leave_dates']=$licenseInfo['dates']??[];
+            $v['manual_medical_leave_days']=$manualMedical;$v['medical_leave_source']=false;$v['medical_leave_dates']=$licenseInfo['dates']??[];$v['medical_leave_days']=0;
             if($licenseInfo){
                 $reconciliation=null;if($this->tableExists('medical_leave_reconciliations'))$reconciliation=MedicalLeave::reconciliation($this->pdo,$companyId,$employeeId,$period);
                 $v['medical_leave_days']=MedicalLeave::payrollDays((int)$licenseInfo['days'],$reconciliation);$v['medical_leave_source']=true;
             }
+            // These legacy payroll_variables values stay stored for reference but no longer affect live payroll.
+            $v['overtime_50']=0;$v['overtime_100']=0;$v['agreed_overtime_hours']=0;$v['agreed_overtime_value']=0;
             $v['attendance_overtime_50']=$attendanceOt50Daily[$employeeId]??0;
             $v['attendance_overtime_saturday']=$attendanceOvertime[$employeeId]??0;
             $v['attendance_overtime_100']=$attendanceOt100Daily[$employeeId]??0;
             $v['overtime_entry_50']=(float)($overtimeEntries[$employeeId]['h50']??0);
             $v['overtime_entry_100']=(float)($overtimeEntries[$employeeId]['h100']??0);
+            $v['agreed_overtime_module_hours']=(float)($overtimeEntries[$employeeId]['agreed_hours']??0);
+            $v['agreed_overtime_module_amount']=(float)($overtimeEntries[$employeeId]['agreed_amount']??0);
             $v['loan_period']=$period;
             $v['company_loan_installment']=0;
             if ($scheduledLoanQuery) {$scheduledLoanQuery->execute([(int)$e['id'],$period,$companyId]);$v['company_loan_installment']=(int)$scheduledLoanQuery->fetchColumn();}

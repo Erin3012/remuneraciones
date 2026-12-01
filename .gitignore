@@ -9,5 +9,13 @@ composer.phar
 /.vscode/
 /.codex/
 /var/medical-leaves/
+
+# Datos de nómina, volcados y salidas locales: nunca versionar
+/tmp/
+/output/
+/.deploy-staging*/
+/tools/*.sql
+/tools/*.csv
+/tools/inspect_*.php
 Thumbs.db
 desktop.ini

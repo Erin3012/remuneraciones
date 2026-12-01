@@ -1,0 +1,42 @@
+.loan-page-heading{align-items:flex-end;gap:20px}
+.loan-page-heading .eyebrow,.loan-schedule-section .eyebrow{margin-bottom:5px}
+.loan-page-actions{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.loan-page-actions form{display:flex;align-items:flex-end;gap:8px}
+.loan-page-actions form label{margin:0}
+.loan-page-actions form button,.loan-page-actions>[data-loan-dialog-open]{white-space:nowrap}
+.loan-schedule-section{margin-top:14px}
+.loan-schedule-section>.head{margin-bottom:12px}
+.loan-table-scroll{margin:0}
+.loan-schedule-table{width:100%;min-width:860px;border-collapse:collapse}
+.loan-schedule-table th{background:#111214;color:#fff;white-space:nowrap;font-size:.78rem}
+.loan-schedule-table td{vertical-align:middle}
+.loan-schedule-table td:first-child strong,.loan-schedule-table td:nth-child(2) strong,.loan-schedule-table td:nth-child(3) strong{display:block}
+.loan-schedule-table td small{display:block;color:var(--mr-muted);margin-top:2px}
+.loan-schedule-table td:nth-child(4) strong{font-size:1.05rem}
+.loan-installments{margin:0 0 7px}
+.loan-installments>summary{cursor:pointer;color:var(--mr-ink);font-weight:700;text-decoration:underline;text-underline-offset:2px}
+.loan-installments table{min-width:420px;font-size:.84rem}
+.loan-installments th{background:#25282b;color:#fff}
+.loan-postpone-form{display:inline-block;margin:4px 5px 4px 0}
+.loan-postpone-form button,.loan-schedule-table td form button{white-space:nowrap}
+.loan-schedule-table td form{display:inline-block;margin:3px 5px 3px 0}
+.loan-history{margin-top:16px;padding-top:12px;border-top:1px solid var(--mr-line)}
+.loan-history>summary{cursor:pointer;font-weight:800;padding:8px 0}
+.loan-history .loan-schedule-table{margin-top:8px}
+.loan-schedule-note{color:var(--mr-muted);margin:14px 2px}
+.loan-entry-dialog{width:min(900px,calc(100% - 24px));max-width:900px}
+.loan-entry-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.loan-entry-heading h2{margin:0}
+.loan-entry-form{margin-top:16px}
+.loan-form-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:10px;padding-top:12px;border-top:1px solid var(--mr-line)}
+@media(max-width:760px){
+  .loan-page-heading{align-items:stretch;flex-direction:column}
+  .loan-page-actions{align-items:stretch;flex-direction:column}
+  .loan-page-actions form{align-items:stretch;flex-wrap:wrap}
+  .loan-page-actions form label{flex:1 1 180px}
+  .loan-page-actions form button,.loan-page-actions>[data-loan-dialog-open]{width:100%}
+  .loan-schedule-section{padding:14px}
+  .loan-table-scroll{margin:0}
+  .loan-entry-heading{align-items:center}
+  .loan-entry-dialog .loan-form-actions{align-items:stretch;flex-direction:column}
+}

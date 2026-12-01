@@ -1,0 +1,14 @@
+.page-variables-grid .variables-readonly-cell{background:#f1f3f4!important;color:#222}
+.page-variables-grid .variables-readonly-value{display:inline-block;min-width:48px;padding:4px 2px;font-variant-numeric:tabular-nums}
+.page-variables-grid .variables-edit-button{min-width:105px;white-space:nowrap}
+.variables-entry-dialog{width:min(900px,calc(100% - 24px));max-width:900px}
+.variables-entry-dialog .head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.variables-entry-dialog .head h2{margin:0}
+.variables-entry-dialog .head [data-variables-close]{flex:0 0 auto}
+.variables-entry-form{display:grid;gap:18px}
+.variables-entry-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}
+.variables-entry-fields label{display:grid;align-content:start;gap:6px;font-weight:600}
+.variables-entry-fields input{width:100%;min-width:0;min-height:42px;padding:9px 11px}
+.variables-entry-fields small{font-weight:400;line-height:1.4}
+.variables-entry-dialog .form-actions{display:flex;justify-content:flex-end;gap:10px;border-top:1px solid #d9d9d3;padding-top:16px}
+@media(max-width:640px){.variables-entry-fields{grid-template-columns:1fr}.variables-entry-dialog .head{align-items:center}.variables-entry-dialog .head [data-variables-close]{font-size:0}.variables-entry-dialog .head [data-variables-close]::after{content:'×';font-size:22px}}

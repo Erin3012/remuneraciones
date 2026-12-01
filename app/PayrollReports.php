@@ -53,13 +53,15 @@ if ($user && in_array($page,['calculate','payslips','payslip','payslip-pdf','pay
             $selected=null;foreach ($data['workers'] as $w) if ((int)$w['employee']['id']===(int)($_GET['employee']??0)) $selected=$w;
             if (!$selected) throw new RuntimeException('No existe una liquidación de este trabajador en el período.');
             $GLOBALS['activeCompanyLoanLabel']=companyLoanPayslipLabel($pdo,(int)$selected['employee']['id'],$period,(float)($selected['calculation']['company_loan']??0));
+            $GLOBALS['activePayslipOvertime']=$selected['calculation'];
+            $GLOBALS['activePayslipVariables']=$selected['variables'];
             $html=payslipHtml($selected['employee'],$selected['calculation'],$period,$companyName);
-            unset($GLOBALS['activeCompanyLoanLabel']);
+            unset($GLOBALS['activeCompanyLoanLabel'],$GLOBALS['activePayslipOvertime'],$GLOBALS['activePayslipVariables']);
             if ($page==='payslip-pdf') PayslipPdf::download($html,$period.'_'.$selected['employee']['full_name'].'.pdf',(string)file_get_contents(__DIR__.'/../public/style.css'));
             layout('Liquidación',$html.'<div class="payslip-actions"><a class="button" href="?page=payslip-pdf&period='.h($period).'&employee='.(int)$selected['employee']['id'].'">Descargar PDF</a></div>');exit;
         }
         if (in_array($page,['payslips-all','payslips-all-pdf'],true)) {
-            $html='';foreach ($data['workers'] as $w) {$GLOBALS['activeCompanyLoanLabel']=companyLoanPayslipLabel($pdo,(int)$w['employee']['id'],$period,(float)($w['calculation']['company_loan']??0));$html.='<div class="batch-payslip">'.payslipHtml($w['employee'],$w['calculation'],$period,$companyName).'</div>';unset($GLOBALS['activeCompanyLoanLabel']);}
+            $html='';foreach ($data['workers'] as $w) {$GLOBALS['activeCompanyLoanLabel']=companyLoanPayslipLabel($pdo,(int)$w['employee']['id'],$period,(float)($w['calculation']['company_loan']??0));$GLOBALS['activePayslipOvertime']=$w['calculation'];$GLOBALS['activePayslipVariables']=$w['variables'];$html.='<div class="batch-payslip">'.payslipHtml($w['employee'],$w['calculation'],$period,$companyName).'</div>';unset($GLOBALS['activeCompanyLoanLabel'],$GLOBALS['activePayslipOvertime'],$GLOBALS['activePayslipVariables']);}
             PayslipPdf::download($html,$period.'_liquidaciones.pdf',(string)file_get_contents(__DIR__.'/../public/style.css'));
         }
         if (in_array($page,['payslips','calculate'],true)) {

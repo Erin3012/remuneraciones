@@ -7,10 +7,12 @@ final class ModulePermissions {
         'employees' => 'Base de trabajadores',
         'variables' => 'Variables y cálculos',
         'payslips' => 'Liquidaciones y reportes',
-        'attendance' => 'Registrar asistencia',
+        'attendance' => 'Novedades de asistencia',
         'attendance-summary' => 'Libro de asistencia',
         'medical-leaves' => 'Licencias médicas',
         'overtime' => 'Horas extra',
+        'advances' => 'Anticipos',
+        'unworked-hours' => 'Horas no trabajadas',
         'vacations' => 'Vacaciones',
         'loans' => 'Préstamos empresa',
     ];
@@ -19,16 +21,18 @@ final class ModulePermissions {
         if ($page === 'periods') return ($query['sheet'] ?? '') === 'payslips' ? 'payslips' : 'variables';
 
         $groups = [
-            'parameters' => ['parameters','parameters-edit','parameter-advanced','period-new','period-save','parameter-save','parameter-advanced-save','parameter-example','period-close','period-reopen','period-status'],
+            'parameters' => ['parameters','parameters-review','parameters-edit','parameter-advanced','period-new','period-save','parameter-save','parameter-advanced-save','parameter-example','period-close','period-reopen','period-status'],
             'employees' => ['employees','employee-new','employee-save','employee-delete','employee-restore','employee-template','employee-csv-import','employees-grid-save','excel-import','employee-shift-types','employee-shift-type-save'],
-            'variables' => ['variables','variables-grid','variables-save','calculate'],
+            'variables' => ['variables','variables-grid','variables-save','calculate','family-allowances'],
             'payslips' => ['payslips','payslips-all','payslips-all-pdf','payslip','payslip-pdf','book','book-excel','summary','lre','guide'],
-            'attendance' => ['attendance','attendance-day-save','attendance-day-close','attendance-day-reopen','attendance-worker-month-save','attendance-close-day','attendance-reopen-day','attendance-qr-pilot'],
+            'attendance' => ['attendance','attendance-day-save','attendance-day-close','attendance-day-reopen','attendance-worker-month-save','attendance-close-day','attendance-reopen-day','attendance-qr-pilot','shift-planning','shift-planning-type-save','attendance-shift-save','attendance-shift-delete','employee-shift-types','employee-shift-type-save'],
             'attendance-summary' => ['attendance-summary'],
             'medical-leaves' => ['medical-leaves','medical-leave-save','medical-leave-download'],
             'overtime' => ['overtime','overtime-save','overtime-delete'],
+            'advances' => ['advances','advance-save','advance-delete'],
+            'unworked-hours' => ['unworked-hours','unworked-hours-save','unworked-hours-delete'],
             'vacations' => ['vacations','vacation-save'],
-            'loans' => ['loans','loan-create','loan-cancel'],
+            'loans' => ['loans','loan-create','loan-cancel','loan-postpone'],
         ];
         foreach ($groups as $module => $pages) if (in_array($page, $pages, true)) return $module;
         return null;

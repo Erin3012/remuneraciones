@@ -35,6 +35,7 @@ function periodError(Throwable $error,int $status=422): never {
 }
 
 $periodService=new PayrollPeriods($pdo);
+require_once __DIR__.'/PreviredParametersReview.php';
 if ($user) {
     // Refresh permissions from the database, including the role in the selected company.
     $q=$pdo->prepare('SELECT * FROM users WHERE id=? AND active=1');$q->execute([(int)$user['id']]);$fresh=$q->fetch();
@@ -53,7 +54,8 @@ if ($user) {
         $fresh['global_role']=in_array($centralRole,['developer','admin'],true)?'admin':'none';
     }
     $user=array_replace($fresh,['company_id'=>$companyId,'role'=>$role]);$_SESSION['user']=$user;
-    $monthlyPages=['parameters','parameters-edit','parameter-advanced','period-new','period-save','parameter-save','parameter-advanced-save','parameter-example','periods','period-status','period-close','period-reopen','variables','variables-grid','variables-save','calculate','payslips','payslips-all','payslips-all-pdf','payslip','payslip-pdf','book','book-excel','summary','lre','loans','loan-create','loan-cancel'];
+    if ($page==='parameters-review') (new PreviredParametersReview($pdo))->render();
+    $monthlyPages=['parameters','parameters-review','parameters-edit','parameter-advanced','period-new','period-save','parameter-save','parameter-advanced-save','parameter-example','periods','period-status','period-close','period-reopen','variables','variables-grid','variables-save','calculate','payslips','payslips-all','payslips-all-pdf','payslip','payslip-pdf','book','book-excel','summary','lre','loans','loan-create','loan-cancel'];
     if (in_array($page,$monthlyPages,true)) {
         try {$periodService->assertReady();} catch (Throwable $e) {periodError($e,503);}
     }
@@ -115,7 +117,7 @@ if ($user) {
         $_SESSION['period_csrf']??=bin2hex(random_bytes(24));$rows='';
         foreach ($pdo->query('SELECT gp.period,gp.values_json,g.closed_at FROM global_parameter_versions gp JOIN global_period_closures g ON g.period=gp.period ORDER BY gp.period DESC') as $x) {
             $p=json_decode($x['values_json'],true);$closed=(bool)$x['closed_at'];
-            $action='<a class="button secondary" href="?page=parameters-edit&period='.h($x['period']).'">'.(periodAdministrator()&&!$closed?'Editar':'Consultar').'</a>';
+            $action='<a class="button secondary" href="?page=parameters-review&amp;period='.rawurlencode((string)$x['period']).'">Revisar</a>';
             if ($closed) $action.=' <span class="muted">Cerrado para todas las empresas</span>';
             if (periodAdministrator()) $action.=' <form class="inline-form" method="post" action="?page='.($closed?'period-reopen':'period-close').'"><input type="hidden" name="period" value="'.h($x['period']).'"><input type="hidden" name="csrf" value="'.h($_SESSION['period_csrf']).'"><button type="submit" onclick="return confirm(\''.($closed?'¿Reabrir este mes para todas las empresas?':'¿Cerrar este mes y conservar las liquidaciones de todas las empresas?').'\')">'.($closed?'Reabrir período':'Cerrar período').'</button></form>';
             $rows.='<tr><td>'.h($x['period']).'</td><td>$'.number_format((float)($p['uf']??0),0,',','.').'</td><td>$'.number_format((float)($p['utm']??0),0,',','.').'</td><td>$'.number_format((float)($p['minimum_wage']??0),0,',','.').'</td><td>'.$action.'</td></tr>';
@@ -137,7 +139,7 @@ if ($user) {
             if ((int)($_POST['period_id']??0)!==(int)$pp['id']) throw new RuntimeException('El período no corresponde a la empresa seleccionada.');
             $periodService->editable($period,function() use ($pdo,$periodService,$companyId,$period,$pp) {
                 $allowed=array_column($periodService->rows($companyId,$period),null,'id');
-                $fields=array_merge(PayrollPeriods::VARIABLE_FIELDS,PayrollPeriods::ALLOWANCE_OVERRIDE_FIELDS);$columns=implode(',',$fields);$updates=implode(',',array_map(fn($f)=>$f==='unpaid_leave_days'?'unpaid_leave_days=payroll_variables.unpaid_leave_days':$f.'=VALUES('.$f.')',$fields));
+                $fields=array_merge(PayrollPeriods::VARIABLE_FIELDS,PayrollPeriods::ALLOWANCE_OVERRIDE_FIELDS);$columns=implode(',',$fields);$systemManaged=['medical_leave_days','unpaid_leave_days','absent_hours','overtime_50','overtime_100','agreed_overtime_hours','agreed_overtime_value','advance'];$updates=implode(',',array_map(fn($f)=>in_array($f,$systemManaged,true)?$f.'=payroll_variables.'.$f:$f.'=VALUES('.$f.')',$fields));
                 $save=$pdo->prepare('INSERT INTO payroll_variables(period_id,employee_id,'.$columns.') VALUES('.implode(',',array_fill(0,count($fields)+2,'?')).') ON DUPLICATE KEY UPDATE '.$updates);
                 $workerIds=$_POST['worker_ids']??array_keys($_POST['medical_leave_days']??[]);
                 foreach ($workerIds as $id) {
@@ -147,8 +149,8 @@ if ($user) {
                             $value=$_POST[$key][$id]??($allowed[$id][$key]??null);
                             $values[]=PayrollPeriods::allowanceOverride($value);continue;
                         }
+                        if (in_array($key,$systemManaged,true)) {$managedValue=match($key){'advance'=>(float)($allowed[$id]['advance_legacy']??0),'absent_hours'=>(float)($allowed[$id]['absent_hours_legacy']??0),default=>(float)($allowed[$id][$key]??0)};$values[]=$key==='absent_hours'?PayrollPeriods::absentHours($managedValue):(int)round($managedValue);continue;}
                         if ($key==='absent_hours') {$values[]=PayrollPeriods::absentHours($_POST[$key][$id]??0);continue;}
-                        if($key==='medical_leave_days'&&($allowed[$id]['medical_leave_source']??false)){$values[]=(int)($allowed[$id]['manual_medical_leave_days']??0);continue;}
                         $value=$key==='unpaid_leave_days'?0:($_POST[$key][$id]??0);if (!is_numeric($value)) throw new RuntimeException('Ingresa un valor numérico válido.');$values[]=(int)round((float)$value);
                     }
                     $save->execute($values);
@@ -158,6 +160,7 @@ if ($user) {
     }
     if (in_array($page,['attendance-shift-save','attendance-shift-delete'],true) && $_SERVER['REQUEST_METHOD']==='POST') {
         try {
+            if(!ModulePermissions::allowed($pdo,$companyId,(string)$user['role'],'attendance'))throw new RuntimeException('Tu rol no tiene permiso para configurar turnos.',403);
             if (!$periodService->tableExists('employee_shift_assignments')) throw new RuntimeException('Falta la migración de turnos.');
             if (empty($_SESSION['period_csrf'])||!hash_equals($_SESSION['period_csrf'],(string)($_POST['csrf']??''))) throw new RuntimeException('La sesión del formulario venció. Recarga Registrar asistencia.');
             $date=(string)($_POST['work_date']??'');$dt=DateTimeImmutable::createFromFormat('!Y-m-d',$date);if(!$dt||$dt->format('Y-m-d')!==$date)throw new RuntimeException('Fecha del turno inválida.');
@@ -169,23 +172,23 @@ if ($user) {
                     $parse=function(string $value):DateTimeImmutable{$d=DateTimeImmutable::createFromFormat('!Y-m-d\\TH:i',$value,new DateTimeZone('America/Santiago'));if(!$d||$d->format('Y-m-d\\TH:i')!==$value)throw new RuntimeException('Fecha u hora del turno inválida.');return $d;};
                     $start=$parse((string)($_POST['start_at']??''));$end=$parse((string)($_POST['end_at']??''));if($start->format('Y-m-d')!==$date||$end<=$start||($end->getTimestamp()-$start->getTimestamp())>86400)throw new RuntimeException('El turno debe comenzar en la fecha seleccionada y durar como máximo 24 horas.');
                     $break=filter_var($_POST['break_minutes']??null,FILTER_VALIDATE_INT);$duration=(int)(($end->getTimestamp()-$start->getTimestamp())/60);if($break===false||$break<0||$break>720||$break>$duration)throw new RuntimeException('La colación debe estar entre 0 minutos y la duración del turno.');
-                    $rest=trim((string)($_POST['compensatory_rest_date']??''))?:null;if($rest!==null){$rd=DateTimeImmutable::createFromFormat('!Y-m-d',$rest);if(!$rd||$rd->format('Y-m-d')!==$rest||$rest===$date||!AttendanceSchedule::isSameWeek($date,$rest))throw new RuntimeException('El descanso compensatorio debe ser otro día de la misma semana.');$closed=$pdo->prepare('SELECT closed_at FROM global_period_closures WHERE period=? FOR UPDATE');$closed->execute([substr($rest,0,7)]);if($closed->fetchColumn())throw new RuntimeException('El período del descanso compensatorio está cerrado.');$conflict=$pdo->prepare('SELECT id FROM employee_shift_assignments WHERE company_id=? AND employee_id=? AND compensatory_rest_date=? AND work_date<>?');$conflict->execute([$companyId,$employeeId,$rest,$date]);if($conflict->fetchColumn())throw new RuntimeException('Este trabajador ya tiene otro turno asociado a ese descanso.');}
-                    $employee=$pdo->prepare('SELECT * FROM employees WHERE id=? AND company_id=?');$employee->execute([$employeeId,$companyId]);$e=$employee->fetch();if(!$e||!AttendanceSchedule::employeeCurrent($e,$date))throw new RuntimeException('El trabajador no está vigente en la fecha del turno.');
+                    $rest=trim((string)($_POST['compensatory_rest_date']??''))?:null;if($rest!==null){$rd=DateTimeImmutable::createFromFormat('!Y-m-d',$rest);if(!$rd||$rd->format('Y-m-d')!==$rest||$rest===$date||!AttendanceSchedule::isSameWeek($date,$rest))throw new RuntimeException('El descanso compensatorio debe ser otro día de la misma semana.');$closed=$pdo->prepare('SELECT closed_at FROM global_period_closures WHERE period=? FOR UPDATE');$closed->execute([substr($rest,0,7)]);if($closed->fetchColumn())throw new RuntimeException('El período del descanso compensatorio está cerrado.');$restDay=$pdo->prepare('SELECT status FROM attendance_days WHERE company_id=? AND work_date=? FOR UPDATE');$restDay->execute([$companyId,$rest]);if($restDay->fetchColumn()==='closed')throw new RuntimeException('El día del descanso compensatorio está cerrado. Reábrelo antes de modificar el turno.');$conflict=$pdo->prepare('SELECT id FROM employee_shift_assignments WHERE company_id=? AND employee_id=? AND compensatory_rest_date=? AND work_date<>?');$conflict->execute([$companyId,$employeeId,$rest,$date]);if($conflict->fetchColumn())throw new RuntimeException('Este trabajador ya tiene otro turno asociado a ese descanso.');}
+                    $employee=$pdo->prepare('SELECT * FROM employees WHERE id=? AND company_id=?');$employee->execute([$employeeId,$companyId]);$e=$employee->fetch();if(!$e||!AttendanceSchedule::employeeCurrent($e,$date))throw new RuntimeException('El trabajador no está vigente en la fecha del turno.');$restConflict=$pdo->prepare('SELECT id FROM employee_shift_assignments WHERE company_id=? AND employee_id=? AND compensatory_rest_date=? AND work_date<>?');$restConflict->execute([$companyId,$employeeId,$date,$date]);if($restConflict->fetchColumn())throw new RuntimeException('Esta fecha ya está vinculada como descanso compensatorio de otro turno.');
                     $sql='INSERT INTO employee_shift_assignments(company_id,employee_id,work_date,shift_kind,start_at,end_at,break_minutes,compensatory_rest_date,created_by) VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE shift_kind=VALUES(shift_kind),start_at=VALUES(start_at),end_at=VALUES(end_at),break_minutes=VALUES(break_minutes),compensatory_rest_date=VALUES(compensatory_rest_date),created_by=VALUES(created_by)';$pdo->prepare($sql)->execute([$companyId,$employeeId,$date,$kind,$start->format('Y-m-d H:i:s'),$end->format('Y-m-d H:i:s'),$break,$rest,(int)$user['id']]);
                 }else{
                     $id=(int)($_POST['assignment_id']??0);$q=$pdo->prepare('SELECT * FROM employee_shift_assignments WHERE id=? AND company_id=? FOR UPDATE');$q->execute([$id,$companyId]);$assignment=$q->fetch();if(!$assignment||$assignment['work_date']!==$date)throw new RuntimeException('El turno ya no existe o corresponde a otra fecha.');
-                    if(!empty($assignment['compensatory_rest_date'])){$q=$pdo->prepare('SELECT closed_at FROM global_period_closures WHERE period=?');$q->execute([substr($assignment['compensatory_rest_date'],0,7)]);if($q->fetchColumn())throw new RuntimeException('El período del descanso compensatorio está cerrado.');}
+                    if(!empty($assignment['compensatory_rest_date'])){$q=$pdo->prepare('SELECT closed_at FROM global_period_closures WHERE period=?');$q->execute([substr($assignment['compensatory_rest_date'],0,7)]);if($q->fetchColumn())throw new RuntimeException('El período del descanso compensatorio está cerrado.');$q=$pdo->prepare('SELECT status FROM attendance_days WHERE company_id=? AND work_date=? FOR UPDATE');$q->execute([$companyId,$assignment['compensatory_rest_date']]);if($q->fetchColumn()==='closed')throw new RuntimeException('El día del descanso compensatorio está cerrado. Reábrelo antes de eliminar el turno.');}
                     $pdo->prepare('DELETE FROM employee_shift_assignments WHERE id=? AND company_id=?')->execute([$id,$companyId]);
                 }
-            });$_SESSION['flash']=$page==='attendance-shift-save'?'Turno programado correctamente.':'Turno eliminado.';go('attendance&attendance_period='.rawurlencode($period).'&date='.rawurlencode($date));
-        }catch(Throwable $e){periodError($e);}
+            });$_SESSION['flash']=$page==='attendance-shift-save'?'Turno programado correctamente.':'Turno eliminado.';$returnPage=(string)($_POST['return_page']??'');$employeeId=(int)($_POST['employee_id']??0);if($returnPage==='shift-planning')go('shift-planning&attendance_period='.rawurlencode($period).'&employee_id='.$employeeId);go('attendance&attendance_period='.rawurlencode($period).'&date='.rawurlencode($date));
+        }catch(Throwable $e){if((string)($_POST['return_page']??'')==='shift-planning'){$_SESSION['flash']=$e->getMessage();$returnPeriod=(string)($_POST['period']??date('Y-m'));if(!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/D',$returnPeriod))$returnPeriod=date('Y-m');go('shift-planning&attendance_period='.rawurlencode($returnPeriod).'&employee_id='.(int)($_POST['employee_id']??0));}periodError($e);}
     }
     if ($page==='attendance-worker-month-save' && $_SERVER['REQUEST_METHOD']==='POST') {
         try {
             $period=(string)($_POST['period']??'');PayrollPeriods::validatePeriod($period);$employeeId=(int)($_POST['employee_id']??0);$days=$_POST['days']??[];
             if(!is_array($days)||!$days)throw new RuntimeException('No hay novedades para guardar.');
             if(empty($_SESSION['period_csrf'])||!hash_equals($_SESSION['period_csrf'],(string)($_POST['csrf']??'')))throw new RuntimeException('La sesión del formulario venció. Recarga el módulo de asistencia.');
-            $periodService->attendanceEditable($period,function()use($pdo,$period,$employeeId,$days,$companyId,$user){
+            $periodService->attendanceEditable($period,function()use($pdo,$period,$periodService,$employeeId,$days,$companyId,$user){
                 $q=$pdo->prepare('SELECT * FROM employees WHERE id=? AND company_id=? FOR UPDATE');$q->execute([$employeeId,$companyId]);$employee=$q->fetch();if(!$employee)throw new RuntimeException('El trabajador no pertenece a esta empresa.');
                 $assignments=[];$q=$pdo->prepare('SELECT * FROM employee_shift_assignments WHERE company_id=? AND ((work_date BETWEEN ? AND LAST_DAY(?)) OR (compensatory_rest_date BETWEEN ? AND LAST_DAY(?)))');$q->execute([$companyId,$period.'-01',$period.'-01',$period.'-01',$period.'-01']);$assignments=$q->fetchAll();$vacationDates=$periodService->tableExists('vacation_periods')?Vacation::activeDates($pdo,$companyId,$period)['dates']:[];
                 $upsert=$pdo->prepare('INSERT INTO attendance_records(company_id,employee_id,work_date,status,absence_reason,is_exception,recognized_hours,lunch_amount,snack_amount,overtime_50_hours,overtime_100_hours,notes,created_by) VALUES(?,?,?, ?,NULL,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status),absence_reason=VALUES(absence_reason),is_exception=VALUES(is_exception),lunch_amount=VALUES(lunch_amount),snack_amount=VALUES(snack_amount),overtime_50_hours=VALUES(overtime_50_hours),overtime_100_hours=VALUES(overtime_100_hours),notes=VALUES(notes),created_by=VALUES(created_by)');
@@ -197,8 +200,11 @@ if ($user) {
                     $status=(string)($data['status']??'present');if(!in_array($status,['present','absent','permission','vacation','other'],true))throw new RuntimeException('La situación seleccionada no se puede ingresar desde este formulario. Las licencias médicas se mantienen en su registro existente.');
                     if(($day['day_type']??'')==='non_working'&&!$entry&&!$existing&&!$weekend)throw new RuntimeException('Esta fecha está marcada como no laborable y no tiene un turno excepcional asignado.');
                     $amount=static function(string $key)use($data):int{$raw=$data[$key]??'0';if(!is_scalar($raw)||!preg_match('/^\d{1,12}$/D',(string)$raw))throw new RuntimeException('Almuerzo y merienda deben ser pesos enteros no negativos.');return (int)$raw;};
-                    $hours=static function(string $key)use($data):float{$raw=$data[$key]??'0';if(!is_scalar($raw)||!is_numeric($raw)||(float)$raw<0||(float)$raw>24)throw new RuntimeException('Las horas extra deben estar entre 0 y 24.');return round((float)$raw,2);};
-                    $lunch=$amount('lunch_amount');$snack=$amount('snack_amount');$ot50=$hours('overtime_50_hours');$ot100=$hours('overtime_100_hours');$notes=trim((string)($data['notes']??''));if(mb_strlen($notes)>255)throw new RuntimeException('La observación no puede superar 255 caracteres.');
+                    $lunch=$amount('lunch_amount');$snack=$amount('snack_amount');
+                    // Overtime is now entered only through its dedicated module. Preserve
+                    // legacy attendance values when editing other fields so nothing is lost.
+                    $ot50=(float)($existing['overtime_50_hours']??0);$ot100=(float)($existing['overtime_100_hours']??0);
+                    $notes=trim((string)($data['notes']??''));if(mb_strlen($notes)>255)throw new RuntimeException('La observación no puede superar 255 caracteres.');
                     if($existing&&($existing['status']??'')==='medical_leave')continue;
                     $hasExtra=$lunch||$snack||$ot50||$ot100||$notes!==''||$status!=='present';if(!$hasExtra){if($existing)$delete->execute([$companyId,$employeeId,$date]);continue;}
                     $recognized=$existing['recognized_hours']??null;$upsert->execute([$companyId,$employeeId,$date,$status,$status!=='present'?1:0,$recognized,$lunch,$snack,$ot50,$ot100,$notes?:null,(int)$user['id']]);

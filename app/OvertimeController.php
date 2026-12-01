@@ -11,6 +11,7 @@ final class OvertimeController {
         if (!in_array($page, ['overtime', 'overtime-save', 'overtime-delete'], true)) return false;
         if (!in_array($user['role'] ?? '', ['admin', 'operator'], true)) $this->fail('No tienes permisos para registrar horas extra.', 403);
         if (!$this->periodService->tableExists('overtime_entries')) $this->fail('Falta aplicar database/migration_overtime_entries.sql antes de usar este módulo.', 503);
+        if (!$this->periodService->columnExists('overtime_entries','agreed_overtime_hours') || !$this->periodService->columnExists('overtime_entries','agreed_overtime_hour_value')) $this->fail('Falta aplicar database/migration_overtime_agreed.sql para habilitar las horas pactadas.', 503);
         if ($page === 'overtime-save') $this->save($user);
         elseif ($page === 'overtime-delete') $this->delete($user);
         else $this->render($user);
@@ -64,21 +65,25 @@ final class OvertimeController {
         unset($_SESSION['flash']);
         $closedNotice = $closed ? '<p class="error">El período '.h($period).' está cerrado. Un administrador debe reabrirlo para registrar o editar horas extra.</p>' : '';
 
-        $form = '<section class="card overtime-form"><div class="head"><div><p class="eyebrow">REGISTRO DE HORAS EXTRA</p><h2>'.($editing ? 'Editar horas extra' : 'Registrar horas extra').'</h2><p class="muted">Ingresa las horas al 50% y al 100% por trabajador y fecha. El total del mes se suma al cálculo de remuneraciones.</p></div></div>'
+        $form = '<section class="card overtime-form"><div class="head"><div><p class="eyebrow">REGISTRO DE HORAS EXTRA</p><h2>'.($editing ? 'Editar horas extra' : 'Registrar horas extra').'</h2><p class="muted">Completa solo el tipo de hora que corresponda. El total del mes se suma al cálculo de remuneraciones.</p></div></div>'
             .$closedNotice
             .'<form method="post" action="?page=overtime-save">'
             .'<input type="hidden" name="csrf" value="'.h($_SESSION['period_csrf']).'">'
             .'<input type="hidden" name="id" value="'.(int)($editing['id'] ?? 0).'">'
-            .'<div class="medical-leave-fields">'
+            .'<div class="medical-leave-fields overtime-entry-fields">'
             .'<label>Trabajador<select name="employee_id" required>'.$options.'</select></label>'
             .'<label>Fecha<input type="date" name="work_date" value="'.h($selectedDate).'" required></label>'
             .'<label>HH.EE. 50%<input type="number" name="overtime_50_hours" min="0" max="24" step="0.25" value="'.h((string)($editing['overtime_50_hours'] ?? '0')).'" required></label>'
             .'<label>HH.EE. 100%<input type="number" name="overtime_100_hours" min="0" max="24" step="0.25" value="'.h((string)($editing['overtime_100_hours'] ?? '0')).'" required></label>'
+            .'<label>HH.EE. pactadas (horas)<input type="number" name="agreed_overtime_hours" min="0" max="24" step="0.25" value="'.h((string)($editing['agreed_overtime_hours'] ?? '0')).'" aria-describedby="agreed-overtime-help" required></label>'
+            .'<label>Valor acordado por hora ($)<input type="number" name="agreed_overtime_hour_value" min="0" max="999999999" step="1" value="'.h((string)(int)round((float)($editing['agreed_overtime_hour_value'] ?? 0))).'" aria-describedby="agreed-overtime-help" required></label>'
+            .'<small id="agreed-overtime-help" class="overtime-help">Se calcula como horas pactadas × valor acordado por hora; no aplica automáticamente el recargo de 50% o 100%.</small>'
             .'<label>Observaciones<input type="text" name="notes" maxlength="255" value="'.h((string)($editing['notes'] ?? '')).'"></label>'
             .'</div>'
-            .'<div class="form-actions"><button type="submit"'.($closed ? ' disabled' : '').'>'.($editing ? 'Guardar cambios' : 'Guardar horas extra').'</button>'
+            .'<div class="form-actions">'.(!$editing ? '<button type="button" class="secondary" data-entry-close>Cancelar</button>' : '').'<button type="submit"'.($closed ? ' disabled' : '').'>'.($editing ? 'Guardar cambios' : 'Guardar horas extra').'</button>'
             .($editing ? '<a class="button secondary" href="?page=overtime&period='.h($period).'">Cancelar edición</a>' : '')
             .'</div></form></section>';
+        $form = '<dialog class="entry-dialog" id="overtime-entry-dialog" aria-label="Registro de horas extra"'.($editing ? ' data-auto-open="1"' : '').'>'.$form.'</dialog>';
 
         $q = $this->pdo->prepare('SELECT oe.*,e.full_name,e.rut FROM overtime_entries oe JOIN employees e ON e.id=oe.employee_id WHERE oe.company_id=? AND oe.work_date BETWEEN ? AND ? ORDER BY oe.work_date DESC,e.full_name,oe.id DESC');
         $q->execute([$companyId, $first, $last]);
@@ -87,34 +92,49 @@ final class OvertimeController {
         $totals = [];
         foreach ($entries as $entry) {
             $id = (int)$entry['employee_id'];
-            $totals[$id] ??= ['rut' => $entry['rut'], 'name' => $entry['full_name'], 'h50' => 0.0, 'h100' => 0.0];
+            $totals[$id] ??= ['rut' => $entry['rut'], 'name' => $entry['full_name'], 'h50' => 0.0, 'h100' => 0.0, 'agreed_hours' => 0.0, 'agreed_amount' => 0.0, 'hour_values' => []];
             $totals[$id]['h50'] += (float)$entry['overtime_50_hours'];
             $totals[$id]['h100'] += (float)$entry['overtime_100_hours'];
+            $totals[$id]['agreed_hours'] += (float)$entry['agreed_overtime_hours'];
+            $totals[$id]['agreed_amount'] += (float)$entry['agreed_overtime_hours'] * (float)$entry['agreed_overtime_hour_value'];
+            if ((float)$entry['agreed_overtime_hours'] > 0) $totals[$id]['hour_values'][(string)(int)round((float)$entry['agreed_overtime_hour_value'])] = true;
         }
         $summary = '';
-        foreach ($totals as $total) $summary .= '<tr><td>'.h($total['rut']).'</td><td>'.h($total['name']).'</td><td>'.h(number_format($total['h50'], 2, ',', '.')).'</td><td>'.h(number_format($total['h100'], 2, ',', '.')).'</td></tr>';
+        foreach ($totals as $total) {
+            $hourValues = array_keys($total['hour_values']);
+            sort($hourValues, SORT_NUMERIC);
+            $hourValueText = $hourValues ? implode(' · ', array_map(static fn($value) => '$'.number_format((float)$value, 0, ',', '.'), $hourValues)) : '—';
+            $summary .= '<tr><td>'.h($total['rut']).'</td><td>'.h($total['name']).'</td><td>'.h(number_format($total['h50'], 2, ',', '.')).'</td><td>'.h(number_format($total['h100'], 2, ',', '.')).'</td><td>'.h(number_format($total['agreed_hours'], 2, ',', '.')).'</td><td title="Valores pactados por hora usados en el mes; revisa el detalle para ver las fechas">'.h($hourValueText).'</td><td>$'.h(number_format($total['agreed_amount'], 0, ',', '.')).'</td></tr>';
+        }
 
         $visible = $term === '' ? $entries : array_values(array_filter($entries, static fn($x) => stripos($x['full_name'].' '.$x['rut'], $term) !== false));
         $rows = '';
         foreach ($visible as $entry) {
-            $rows .= '<tr><td>'.h($entry['rut']).'</td><td>'.h($entry['full_name']).'</td><td>'.h(date('d/m/Y', strtotime((string)$entry['work_date']))).'</td><td>'.h(number_format((float)$entry['overtime_50_hours'], 2, ',', '.')).'</td><td>'.h(number_format((float)$entry['overtime_100_hours'], 2, ',', '.')).'</td><td>'.h($entry['notes'] ?: '—').'</td>'
+            $agreedAmount=(float)$entry['agreed_overtime_hours']*(float)$entry['agreed_overtime_hour_value'];
+            $agreedHourValue = (float)$entry['agreed_overtime_hours'] > 0 ? '$'.number_format((float)$entry['agreed_overtime_hour_value'], 0, ',', '.') : '—';
+            $rows .= '<tr><td>'.h($entry['rut']).'</td><td>'.h($entry['full_name']).'</td><td>'.h(date('d/m/Y', strtotime((string)$entry['work_date']))).'</td><td>'.h(number_format((float)$entry['overtime_50_hours'], 2, ',', '.')).'</td><td>'.h(number_format((float)$entry['overtime_100_hours'], 2, ',', '.')).'</td><td>'.h(number_format((float)$entry['agreed_overtime_hours'], 2, ',', '.')).'</td><td>'.h($agreedHourValue).'</td><td>$'.h(number_format($agreedAmount, 0, ',', '.')).'</td><td>'.h($entry['notes'] ?: '—').'</td>'
                 .'<td><a class="button secondary" href="?page=overtime&period='.h($period).'&edit='.(int)$entry['id'].'">Editar</a>'
                 .'<form method="post" action="?page=overtime-delete" class="inline-form" onsubmit="return confirm(\'¿Eliminar este registro de horas extra?\')">'
                 .'<input type="hidden" name="csrf" value="'.h($_SESSION['period_csrf']).'"><input type="hidden" name="id" value="'.(int)$entry['id'].'">'
                 .'<button type="submit" class="secondary"'.($closed ? ' disabled' : '').'>Eliminar</button></form></td></tr>';
         }
         $table = $rows
-            ? '<table><thead><tr><th>RUT</th><th>Trabajador</th><th>Fecha</th><th>HH.EE. 50%</th><th>HH.EE. 100%</th><th>Observaciones</th><th></th></tr></thead><tbody>'.$rows.'</tbody></table>'
+            ? '<table><thead><tr><th>RUT</th><th>Trabajador</th><th>Fecha</th><th>HH.EE. 50%</th><th>HH.EE. 100%</th><th>Pactadas (hrs)</th><th>Valor pactado por hora</th><th>Monto pactado</th><th>Observaciones</th><th></th></tr></thead><tbody>'.$rows.'</tbody></table>'
             : '<p class="muted">No hay horas extra registradas para este mes.</p>';
         $totalsTable = $summary
-            ? '<h3>Total del mes que se suma a la liquidación</h3><table><thead><tr><th>RUT</th><th>Trabajador</th><th>HH.EE. 50%</th><th>HH.EE. 100%</th></tr></thead><tbody>'.$summary.'</tbody></table>'
+            ? '<h3>Total del mes que se suma a la liquidación</h3><table><thead><tr><th>RUT</th><th>Trabajador</th><th>HH.EE. 50%</th><th>HH.EE. 100%</th><th>Pactadas (hrs)</th><th>Valor(es) pactado(s) por hora</th><th>Monto pactado</th></tr></thead><tbody>'.$summary.'</tbody></table>'
             : '';
 
         $search = '<section class="card medical-leave-search"><form method="get" action="index.php"><input type="hidden" name="page" value="overtime"><label>Mes que deseas revisar<input type="month" name="period" value="'.h($period).'" onchange="this.form.submit()"></label><label>Buscar trabajador<input type="search" name="q" value="'.h($term).'" placeholder="Nombre o RUT"></label><button type="submit">Buscar</button>'.($term !== '' ? '<a class="button secondary" href="?page=overtime&period='.h($period).'">Limpiar</a>' : '').'</form></section>';
 
-        $body = '<div class="attendance-heading"><div><p class="eyebrow">REMUNERACIONES · HORAS EXTRA</p><h1>Horas extra</h1><p class="muted">Registra las horas extra por trabajador y fecha, como las licencias médicas. Los totales del mes se suman a las HH.EE. de la liquidación.</p></div></div>'
-            .$flash.$search.$form
-            .'<section class="card"><div class="head"><div><p class="eyebrow">REGISTROS DEL MES</p><h2>'.h($period).'</h2></div></div>'.$table.$totalsTable.'</section>';
+        $dialogScript = '<script>(()=>{const d=document.getElementById("overtime-entry-dialog");if(!d)return;document.querySelector("[data-entry-open]")?.addEventListener("click",()=>d.showModal());d.querySelectorAll("[data-entry-close]").forEach(b=>b.addEventListener("click",()=>d.close()));if(d.dataset.autoOpen==="1")d.showModal();})();</script>';
+        $newButton = '<button type="button" class="button primary" data-entry-open'.($closed ? ' disabled' : '').'>Ingresar nuevas horas extra</button>';
+        $body = '<div class="attendance-heading"><div><p class="eyebrow">REMUNERACIONES · HORAS EXTRA</p><h1>Horas extra</h1><p class="muted">Registra por fecha horas al 50%, al 100% o pactadas. Los recargos se calculan según la regla vigente; las pactadas usan el valor por hora que ingreses. Los totales aparecen en el Libro de asistencia y se suman al cálculo de remuneraciones.</p></div>'.$newButton.'</div>'
+            .$flash.$search
+            .'<section class="card"><div class="head"><div><p class="eyebrow">DETALLE DE REGISTROS</p><h2>'.h($period).'</h2></div></div>'.$table.'</section>'
+            .$form
+            .'<section class="card overtime-note"><p><strong>Evita duplicar:</strong> estas horas se suman a las ingresadas manualmente en Variables y cálculos y a las registradas en Asistencia. Ingresa cada hora en un solo lugar.</p></section>'
+            .'<section class="card"><div class="head"><div><p class="eyebrow">RESUMEN DEL MES</p><h2>Totales que se suman a la liquidación</h2></div></div>'.$totalsTable.'</section>'.$dialogScript;
         layout('Horas extra', $body);
         exit;
     }
@@ -131,8 +151,12 @@ final class OvertimeController {
             $redirectPeriod = substr($date, 0, 7);
             $hours50 = self::hours($_POST['overtime_50_hours'] ?? '0', '50%');
             $hours100 = self::hours($_POST['overtime_100_hours'] ?? '0', '100%');
-            if ($hours50 + $hours100 <= 0) throw new RuntimeException('Ingresa horas extra al 50% o al 100%.');
-            if ($hours50 + $hours100 > self::MAX_DAILY_HOURS) throw new RuntimeException('El total de horas extra de un día no puede superar 24.');
+            $agreedHours = self::hours($_POST['agreed_overtime_hours'] ?? '0', 'pactadas');
+            $agreedValue = self::money($_POST['agreed_overtime_hour_value'] ?? '0');
+            if ($hours50 + $hours100 + $agreedHours <= 0) throw new RuntimeException('Ingresa horas extra al 50%, al 100% o pactadas.');
+            if ($hours50 + $hours100 + $agreedHours > self::MAX_DAILY_HOURS) throw new RuntimeException('El total de horas extra de un día no puede superar 24.');
+            if ($agreedHours > 0 && $agreedValue <= 0) throw new RuntimeException('Ingresa el valor acordado por hora para las horas pactadas.');
+            if ($agreedHours <= 0) $agreedValue = 0;
             $notes = trim((string)($_POST['notes'] ?? ''));
             if (mb_strlen($notes) > 255) throw new RuntimeException('Las observaciones no pueden superar 255 caracteres.');
             $notes = $notes === '' ? null : $notes;
@@ -158,16 +182,16 @@ final class OvertimeController {
                 if ($dup->fetchColumn()) throw new RuntimeException('El trabajador ya tiene horas extra registradas para esa fecha. Edita ese registro.');
 
                 if ($old) {
-                    $this->pdo->prepare('UPDATE overtime_entries SET employee_id=?,work_date=?,overtime_50_hours=?,overtime_100_hours=?,notes=?,updated_by=? WHERE id=? AND company_id=?')
-                        ->execute([$employeeId, $date, $hours50, $hours100, $notes, (int)$user['id'], $id, $companyId]);
+                    $this->pdo->prepare('UPDATE overtime_entries SET employee_id=?,work_date=?,overtime_50_hours=?,overtime_100_hours=?,agreed_overtime_hours=?,agreed_overtime_hour_value=?,notes=?,updated_by=? WHERE id=? AND company_id=?')
+                        ->execute([$employeeId, $date, $hours50, $hours100, $agreedHours, $agreedValue, $notes, (int)$user['id'], $id, $companyId]);
                 } else {
-                    $this->pdo->prepare('INSERT INTO overtime_entries(company_id,employee_id,work_date,overtime_50_hours,overtime_100_hours,notes,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?)')
-                        ->execute([$companyId, $employeeId, $date, $hours50, $hours100, $notes, (int)$user['id'], (int)$user['id']]);
+                    $this->pdo->prepare('INSERT INTO overtime_entries(company_id,employee_id,work_date,overtime_50_hours,overtime_100_hours,agreed_overtime_hours,agreed_overtime_hour_value,notes,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)')
+                        ->execute([$companyId, $employeeId, $date, $hours50, $hours100, $agreedHours, $agreedValue, $notes, (int)$user['id'], (int)$user['id']]);
                     $id = (int)$this->pdo->lastInsertId();
                 }
                 $this->audit($companyId, (int)$user['id'], $old ? 'overtime-edit' : 'overtime-create', $id, [
                     'old' => $old ? self::snapshot($old) : null,
-                    'new' => ['employee_id' => $employeeId, 'work_date' => $date, 'overtime_50_hours' => $hours50, 'overtime_100_hours' => $hours100, 'notes' => $notes],
+                    'new' => ['employee_id' => $employeeId, 'work_date' => $date, 'overtime_50_hours' => $hours50, 'overtime_100_hours' => $hours100, 'agreed_overtime_hours' => $agreedHours, 'agreed_overtime_hour_value' => $agreedValue, 'notes' => $notes],
                 ]);
                 $this->pdo->commit();
             } catch (Throwable $e) {
@@ -241,6 +265,8 @@ final class OvertimeController {
             'work_date' => (string)$row['work_date'],
             'overtime_50_hours' => (float)$row['overtime_50_hours'],
             'overtime_100_hours' => (float)$row['overtime_100_hours'],
+            'agreed_overtime_hours' => (float)$row['agreed_overtime_hours'],
+            'agreed_overtime_hour_value' => (int)$row['agreed_overtime_hour_value'],
             'notes' => $row['notes'],
         ];
     }
@@ -250,6 +276,11 @@ final class OvertimeController {
         $hours = round((float)$value, 2);
         if (!is_finite($hours) || $hours < 0 || $hours > self::MAX_DAILY_HOURS) throw new RuntimeException('Las horas al '.$label.' deben estar entre 0 y 24.');
         return $hours;
+    }
+
+    private static function money(mixed $value): int {
+        if (!is_scalar($value) || !preg_match('/^\d{1,9}(\.0{1,2})?$/D', (string)$value)) throw new RuntimeException('El valor pactado debe ser un monto entero no negativo en pesos.');
+        return (int)$value;
     }
 
     private static function workDate(string $value): string {

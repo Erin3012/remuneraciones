@@ -9,6 +9,7 @@ final class PayslipPdf
     public static function renderHtml(string $payslipHtml, string $css = ''): string
     {
         self::loadDompdf();
+        $payslipHtml = preg_replace('~<div>\s*<b>Fecha ingreso:</b>.*?</div>~su', '', $payslipHtml) ?? $payslipHtml;
 
         $options = new Options();
         $options->set('isRemoteEnabled', false);
@@ -61,7 +62,7 @@ final class PayslipPdf
         return <<<'CSS'
 @page { size: A4 portrait; margin: 10mm; }
 html, body { margin: 0; padding: 0; background: #fff; color: #172033; font-family: DejaVu Sans, sans-serif; }
-.payslip-reference { box-sizing: border-box; width: 190mm; max-width: 190mm; margin: 0 auto; padding: 0; border: 0; background: #fff; }
+.payslip-reference { box-sizing: border-box; width: 190mm; max-width: 190mm; margin: 0 auto; padding: 8mm 0 0; border: 0; background: #fff; }
 .payslip-company { display: table; width: 100%; border-bottom: 2px solid #102a43; padding-bottom: 10px; margin-bottom: 12px; }
 .payslip-company > div { display: table-cell; vertical-align: top; width: 50%; }
 .payslip-company h1 { font-size: 1.35rem; margin: 0 0 4px; }
