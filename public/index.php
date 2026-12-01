@@ -2,6 +2,11 @@
 declare(strict_types=1);
 ob_start(function(string $output): string {
     global $page;
+    if ($page === 'variables-grid') $output = str_replace('href="style.css"', 'href="style.css?v=20261102-sticky-columns"', $output);
+    return $output;
+});
+ob_start(function(string $output): string {
+    global $page;
     if ($page === 'parameters-review') $output = str_replace('name="page" value="variables-grid"','name="page" value="parameters-review"',$output);
     return $output;
 });
